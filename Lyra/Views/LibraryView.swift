@@ -14,7 +14,7 @@ struct LibraryView: View {
 
     @State private var showFileImporter = false
     @State private var showMediaPicker = false
-    @State private var errorMessage: String?
+    @State private var importNotice: String?
     @State private var controlTap = 0
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
@@ -77,20 +77,24 @@ struct LibraryView: View {
                 switch result {
                 case .success(let urls):
                     Task {
-                        do {
-                            try await library.importFiles(at: urls)
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
+                        let report = await library.importFiles(at: urls)
+                        importNotice = report.message ?? "No audio files were selected."
                     }
                 case .failure(let error):
-                    errorMessage = error.localizedDescription
+                    importNotice = error.localizedDescription
                 }
             }
             .sheet(isPresented: $showMediaPicker) {
-                MediaPicker { items in
-                    library.add(mediaItems: items)
-                }
+                MediaPicker(
+                    onPick: { items in
+                        showMediaPicker = false
+                        let report = library.add(mediaItems: items)
+                        if let message = report.message {
+                            importNotice = message
+                        }
+                    },
+                    onCancel: { showMediaPicker = false }
+                )
             }
             .overlay {
                 if library.isImporting {
@@ -101,15 +105,15 @@ struct LibraryView: View {
                 }
             }
             .alert(
-                "Import failed",
+                "Import",
                 isPresented: Binding(
-                    get: { errorMessage != nil },
-                    set: { _ in errorMessage = nil }
+                    get: { importNotice != nil },
+                    set: { if !$0 { importNotice = nil } }
                 )
             ) {
-                Button("OK", role: .cancel) {}
+                Button("OK", role: .cancel) { importNotice = nil }
             } message: {
-                Text(errorMessage ?? "")
+                Text(importNotice ?? "")
             }
         }
     }
