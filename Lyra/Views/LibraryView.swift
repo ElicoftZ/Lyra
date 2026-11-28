@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import UniformTypeIdentifiers
 import UIKit
 import MediaPlayer
 
@@ -13,8 +12,7 @@ struct LibraryView: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(PlaylistStore.self) private var playlists
 
-    @State private var showFileImporter = false
-    @State private var showFolderImporter = false
+    @State private var documentPickerKind: DocumentPicker.Kind?
     @State private var showImportOptions = false
     @State private var showMediaPicker = false
     @State private var importNotice: String?
@@ -71,17 +69,32 @@ struct LibraryView: View {
                 Button("Import a folder") { presentImporter(folder: true) }
                 Button("Choose from Music library") { openMediaLibrary() }
             }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.audio, .item]
-            ) { result in
-                handleImport(result.map { [$0] })
-            }
-            .fileImporter(
-                isPresented: $showFolderImporter,
-                allowedContentTypes: [.folder]
-            ) { result in
-                handleImport(result.map { [$0] })
+            .sheet(item: $documentPickerKind, onDismiss: {
+                if let pendingImportNotice {
+                    importNotice = pendingImportNotice
+                    self.pendingImportNotice = nil
+                }
+            }) { kind in
+                DocumentPicker(kind: kind, onPick: { urls in
+                    Task {
+                        let report = await library.importFiles(at: urls)
+                        pendingImportNotice = report.message ?? "No playable audio files found."
+                        documentPickerKind = nil
+                    }
+                }, onCancel: {
+                    documentPickerKind = nil
+                })
+                .overlay {
+                    if library.isImporting {
+                        ZStack {
+                            Color.black.opacity(0.45)
+                            ProgressView("Importing…")
+                                .padding(24)
+                                .background(.ultraThinMaterial, in: .rect(cornerRadius: 20))
+                        }
+                        .ignoresSafeArea()
+                    }
+                }
             }
             .sheet(isPresented: $showMediaPicker, onDismiss: {
                 if let pendingImportNotice {
@@ -123,26 +136,14 @@ struct LibraryView: View {
     // MARK: - Import entry points
 
     private func openFileImporter() {
-        showFileImporter = true
+        documentPickerKind = .file
     }
 
     private func presentImporter(folder: Bool) {
         // Don't present a document picker before the action sheet is gone.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
-            if folder { showFolderImporter = true } else { showFileImporter = true }
-        }
-    }
-
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            Task {
-                let report = await library.importFiles(at: urls)
-                importNotice = report.message ?? "No playable audio files found."
-            }
-        case .failure(let error):
-            importNotice = error.localizedDescription
+            documentPickerKind = folder ? .folder : .file
         }
     }
 
@@ -250,7 +251,7 @@ struct LibraryView: View {
             }
             .buttonStyle(.borderedProminent)
             Button {
-                showFolderImporter = true
+                documentPickerKind = .folder
             } label: {
                 Label("Import a folder", systemImage: "folder")
             }
