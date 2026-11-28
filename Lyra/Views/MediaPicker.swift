@@ -22,7 +22,8 @@ struct MediaPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> MPMediaPickerController {
         let picker = MPMediaPickerController(mediaTypes: .music)
-        picker.allowsPickingMultipleItems = true
+        // Single selection completes as soon as the user taps a song.
+        picker.allowsPickingMultipleItems = false
         // MediaPlayer plays library items by persistent ID, including protected
         // and cloud items that cannot be opened as AVAudioFile instances.
         picker.showsCloudItems = true

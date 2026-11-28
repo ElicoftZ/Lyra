@@ -67,16 +67,15 @@ struct LibraryView: View {
                 }
             }
             .confirmationDialog("Add music", isPresented: $showImportOptions) {
-                Button("Choose audio files") { presentImporter(folder: false) }
+                Button("Choose an audio file") { presentImporter(folder: false) }
                 Button("Import a folder") { presentImporter(folder: true) }
                 Button("Choose from Music library") { openMediaLibrary() }
             }
             .fileImporter(
                 isPresented: $showFileImporter,
-                allowedContentTypes: [.audio, .item],
-                allowsMultipleSelection: true
+                allowedContentTypes: [.audio, .item]
             ) { result in
-                handleImport(result)
+                handleImport(result.map { [$0] })
             }
             .fileImporter(
                 isPresented: $showFolderImporter,
@@ -246,7 +245,7 @@ struct LibraryView: View {
             Button {
                 openFileImporter()
             } label: {
-                Label("Import audio files", systemImage: "folder.badge.plus")
+                Label("Choose an audio file", systemImage: "folder.badge.plus")
                     .fontWeight(.semibold)
             }
             .buttonStyle(.borderedProminent)
