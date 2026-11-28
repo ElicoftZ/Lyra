@@ -26,6 +26,14 @@ struct ContentView: View {
                 SettingsView()
             }
         }
+        .alert("Playback", isPresented: Binding(
+            get: { player.lastError != nil },
+            set: { if !$0 { player.clearError() } }
+        )) {
+            Button("OK") { player.clearError() }
+        } message: {
+            Text(player.lastError ?? "")
+        }
         .onChange(of: player.currentTrack?.id) { _, _ in
             guard let track = player.currentTrack else { return }
             Task {

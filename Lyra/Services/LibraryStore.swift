@@ -25,11 +25,7 @@ final class LibraryStore {
                 parts.append("Added \(added) song\(added == 1 ? "" : "s").")
             }
             if skipped > 0 {
-                parts.append(
-                    "\(skipped) couldn't be added. Songs from Apple Music, and songs in your "
-                    + "library that were never downloaded to this iPhone, have no audio file "
-                    + "Lyra can play."
-                )
+                parts.append("\(skipped) already in your library.")
             }
             if !failed.isEmpty {
                 parts.append("Couldn't read:\n" + failed.joined(separator: "\n"))
@@ -72,46 +68,94 @@ final class LibraryStore {
         var report = ImportReport()
 
         for url in urls {
-            do {
-                let localURL = try copyIntoLibrary(from: url)
-                let track = await makeTrack(
-                    from: localURL,
-                    fallbackTitle: url.deletingPathExtension().lastPathComponent
-                )
-                tracks.append(track)
-                report.added += 1
-            } catch {
-                report.failed.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+            let accessed = url.startAccessingSecurityScopedResource()
+            // A false result can also mean an already-accessible local URL.
+            // Let the actual copy report a permission error if access is denied.
+            // Hold the scope through folder enumeration and copying. Never keep
+            // the provider URL for playback after this method returns.
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? url.hasDirectoryPath
+            let candidates: [URL]
+            if isFolder {
+                if let enumerator = FileManager.default.enumerator(
+                    at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+                ) {
+                    candidates = enumerator.compactMap { $0 as? URL }
+                        .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+                } else {
+                    candidates = []
+                    report.failed.append("\(url.lastPathComponent) — Couldn't open folder.")
+                }
+            } else {
+                candidates = [url]
             }
+
+            for candidate in candidates {
+                // Folder import ignores non-audio files, while single-file import
+                // reports an error if the chosen file isn't playable.
+                if isFolder && !Self.audioExtensions.contains(candidate.pathExtension.lowercased()) {
+                    continue
+                }
+                do {
+                    let localURL = try copyIntoLibrary(from: candidate)
+                    do {
+                        let track = try await makeTrack(
+                            from: localURL,
+                            fallbackTitle: candidate.deletingPathExtension().lastPathComponent
+                        )
+                        tracks.append(track)
+                        report.added += 1
+                    } catch {
+                        try? FileManager.default.removeItem(at: localURL)
+                        throw error
+                    }
+                } catch {
+                    report.failed.append("\(candidate.lastPathComponent) — \(error.localizedDescription)")
+                }
+            }
+            if accessed { url.stopAccessingSecurityScopedResource() }
         }
 
         if report.added > 0 { save() }
         return report
     }
 
+    private static let audioExtensions: Set<String> = [
+        "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "caf", "flac", "alac", "mp4"
+    ]
+
     private func copyIntoLibrary(from url: URL) throws -> URL {
-        let pathExtension = url.pathExtension.isEmpty ? "m4a" : url.pathExtension
+        let pathExtension = url.pathExtension.isEmpty ? "audio" : url.pathExtension
         let destination = Track.musicDirectory
             .appendingPathComponent("\(UUID().uuidString).\(pathExtension)")
-
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         do {
             try FileManager.default.copyItem(at: url, to: destination)
         } catch {
-            // iCloud Drive and third party file providers sometimes refuse a
-            // plain copy but do hand over the bytes, so read and write instead.
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            try data.write(to: destination, options: .atomic)
+            // Some file providers expose a coordinated read rather than a copy.
+            var coordinationError: NSError?
+            var readError: Error?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
+                do {
+                    try FileManager.default.copyItem(at: readableURL, to: destination)
+                } catch {
+                    readError = error
+                }
+            }
+            if let coordinationError { throw coordinationError }
+            if let readError { throw readError }
         }
         return destination
     }
 
-    private func makeTrack(from url: URL, fallbackTitle: String) async -> Track {
+    private func makeTrack(from url: URL, fallbackTitle: String) async throws -> Track {
+        // Don't show an imported song that the playback engine cannot open.
+        let audioFile = try AVAudioFile(forReading: url)
+        guard audioFile.length > 0, audioFile.processingFormat.sampleRate > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let asset = AVURLAsset(url: url)
         let metadata = (try? await asset.load(.commonMetadata)) ?? []
-        let duration = ((try? await asset.load(.duration))?.seconds) ?? 0
+        let duration = Double(audioFile.length) / audioFile.processingFormat.sampleRate
 
         func tagged(_ key: String) async -> String? {
             guard let item = metadata.first(where: { $0.commonKey?.rawValue == key }) else { return nil }
@@ -144,20 +188,18 @@ final class LibraryStore {
 
     func add(mediaItems: [MPMediaItem]) -> ImportReport {
         var report = ImportReport()
+        var knownIDs = Set(tracks.compactMap(\.mediaLibraryID))
         var knownURLs = Set(tracks.compactMap(\.mediaLibraryURL))
 
         for item in mediaItems {
-            // A protected (Apple Music) song, or one that was never downloaded,
-            // has no asset URL — there is nothing on disk to play.
-            guard let url = item.assetURL else {
+            let id = item.persistentID
+            let url = item.assetURL?.absoluteString
+            guard !knownIDs.contains(id), url.map({ !knownURLs.contains($0) }) ?? true else {
                 report.skipped += 1
                 continue
             }
-            guard !knownURLs.contains(url.absoluteString) else {
-                report.skipped += 1
-                continue
-            }
-            knownURLs.insert(url.absoluteString)
+            knownIDs.insert(id)
+            if let url { knownURLs.insert(url) }
 
             let artworkData = item.artwork?
                 .image(at: CGSize(width: 600, height: 600))?
@@ -168,8 +210,9 @@ final class LibraryStore {
                 album: item.albumTitle ?? "",
                 duration: item.playbackDuration,
                 source: .mediaLibrary,
-                mediaLibraryURL: url.absoluteString,
-                artworkData: artworkData
+                mediaLibraryURL: url,
+                artworkData: artworkData,
+                mediaLibraryID: id
             ))
             report.added += 1
         }

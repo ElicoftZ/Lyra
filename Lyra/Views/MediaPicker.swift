@@ -23,9 +23,10 @@ struct MediaPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> MPMediaPickerController {
         let picker = MPMediaPickerController(mediaTypes: .music)
         picker.allowsPickingMultipleItems = true
-        // Hide songs that live in iCloud and were never downloaded: they have no
-        // asset URL, so picking them could only ever fail.
-        picker.showsCloudItems = false
+        // MediaPlayer plays library items by persistent ID, including protected
+        // and cloud items that cannot be opened as AVAudioFile instances.
+        picker.showsCloudItems = true
+        picker.showsItemsWithProtectedAssets = true
         picker.prompt = "Choose songs to add to Lyra"
         picker.delegate = context.coordinator
         return picker

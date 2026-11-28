@@ -20,6 +20,8 @@ struct Track: Identifiable, Codable, Hashable {
     var storedFileName: String?
     var mediaLibraryURL: String?
     var artworkData: Data?
+    /// Stable across launches; the Music library is played by MediaPlayer, not AVAudioFile.
+    var mediaLibraryID: UInt64?
 
     var audioURL: URL? {
         if let storedFileName {

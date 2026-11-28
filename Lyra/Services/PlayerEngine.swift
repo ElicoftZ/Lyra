@@ -39,6 +39,7 @@ enum RepeatMode: String, CaseIterable {
 final class PlayerEngine {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
     private let levelBridge = AudioLevelBridge()
 
     private(set) var queue: [Track] = []
@@ -46,6 +47,8 @@ final class PlayerEngine {
     private(set) var isPlaying = false
     private(set) var lastError: String?
     private(set) var isShuffled = false
+
+    func clearError() { lastError = nil }
 
     /// What happens when a track ends or the queue runs past its last song.
     var repeatMode: RepeatMode = .off
@@ -58,6 +61,7 @@ final class PlayerEngine {
     private var tapInstalled = false
     private var nodesConnected = false
     private var endTimer: Timer?
+    private var libraryStartTime: Date = .distantPast
 
     /// Sleep-timer fade multiplier applied to the main mixer volume.
     private(set) var fadeVolume: Float = 1 {
@@ -85,7 +89,10 @@ final class PlayerEngine {
     var currentLevel: Float { levelBridge.latest }
 
     var currentTime: TimeInterval {
-        guard let file = audioFile else { return seekBase }
+        if currentTrack?.source == .mediaLibrary {
+            return max(0, musicPlayer.currentPlaybackTime)
+        }
+        guard audioFile != nil else { return seekBase }
         guard let nodeTime = player.lastRenderTime,
               let playerTime = player.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0 else { return seekBase }
@@ -120,14 +127,25 @@ final class PlayerEngine {
     }
 
     func pause() {
-        player.pause()
+        if currentTrack?.source == .mediaLibrary {
+            musicPlayer.pause()
+        } else {
+            player.pause()
+        }
         isPlaying = false
         endTimer?.invalidate()
         updateNowPlaying()
     }
 
     func resume() {
-        guard audioFile != nil, !isPlaying else { return }
+        guard !isPlaying else { return }
+        if currentTrack?.source == .mediaLibrary {
+            musicPlayer.play()
+            isPlaying = true
+            beginEndTimer()
+            return
+        }
+        guard audioFile != nil else { return }
         if !engine.isRunning {
             engine.prepare()
             try? engine.start()
@@ -145,6 +163,10 @@ final class PlayerEngine {
     func seek(to time: TimeInterval) {
         guard let track = currentTrack else { return }
         let clamped = max(0, min(time, max(duration - 0.05, 0)))
+        if track.source == .mediaLibrary {
+            musicPlayer.currentPlaybackTime = clamped
+            return
+        }
         start(track: track, at: clamped)
         if !isPlaying { pause() }
     }
@@ -296,6 +318,7 @@ final class PlayerEngine {
 
     private func stopPlayback() {
         player.stop()
+        musicPlayer.stop()
         audioFile = nil
         seekBase = 0
         isPlaying = false
@@ -306,8 +329,15 @@ final class PlayerEngine {
     // MARK: - Internals
 
     private func start(track: Track, at time: TimeInterval) {
+        lastError = nil
+        if track.source == .mediaLibrary {
+            startLibraryTrack(track, at: time)
+            return
+        }
+        musicPlayer.stop()
         guard let url = track.audioURL else {
             lastError = "Couldn't open “\(track.title)”."
+            isPlaying = false
             return
         }
         // A new song must not inherit the previous song's Music Haptics ISRC.
@@ -354,6 +384,33 @@ final class PlayerEngine {
         }
     }
 
+    private func startLibraryTrack(_ track: Track, at time: TimeInterval) {
+        // Media library URLs are ipod-library:// identifiers, not files. The
+        // system player handles protected and cloud tracks using the user's
+        // Music account without asking for an Apple Music developer token.
+        let songs = MPMediaQuery.songs().items ?? []
+        let item = songs.first {
+            if let id = track.mediaLibraryID { return $0.persistentID == id }
+            return $0.assetURL?.absoluteString == track.mediaLibraryURL
+        }
+        guard let item else {
+            isPlaying = false
+            lastError = "“\(track.title)” is no longer in your Music library."
+            return
+        }
+        player.stop()
+        audioFile = nil
+        seekBase = 0
+        currentISRC = nil
+        musicPlayer.setQueue(with: MPMediaItemCollection(items: [item]))
+        musicPlayer.prepareToPlay()
+        if time > 0 { musicPlayer.currentPlaybackTime = time }
+        musicPlayer.play()
+        libraryStartTime = .now
+        isPlaying = true
+        beginEndTimer()
+    }
+
     private func configureAudioSession() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -391,6 +448,18 @@ final class PlayerEngine {
 
     private func checkPlaybackEnd() {
         guard isPlaying, duration > 0 else { return }
+        if currentTrack?.source == .mediaLibrary {
+            if musicPlayer.playbackState == .stopped, Date.now.timeIntervalSince(libraryStartTime) > 3 {
+                if currentTime >= duration - 1 {
+                    advanceFromEnd()
+                } else {
+                    isPlaying = false
+                    endTimer?.invalidate()
+                    lastError = "Music couldn't play this song. Check that it's available in your Music library."
+                }
+                return
+            }
+        }
         if currentTime >= duration - 0.15 {
             advanceFromEnd()
         }
@@ -438,6 +507,8 @@ final class PlayerEngine {
     }
 
     private func updateNowPlaying() {
+        // The system Music player owns lock-screen metadata for its own songs.
+        if currentTrack?.source == .mediaLibrary { return }
         guard let track = currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             nowPlayingInfo = [:]

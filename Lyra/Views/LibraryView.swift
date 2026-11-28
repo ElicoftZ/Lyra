@@ -14,8 +14,11 @@ struct LibraryView: View {
     @Environment(PlaylistStore.self) private var playlists
 
     @State private var showFileImporter = false
+    @State private var showFolderImporter = false
+    @State private var showImportOptions = false
     @State private var showMediaPicker = false
     @State private var importNotice: String?
+    @State private var pendingImportNotice: String?
     @State private var controlTap = 0
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
@@ -58,41 +61,40 @@ struct LibraryView: View {
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("Import audio files", systemImage: "folder") {
-                            openFileImporter()
-                        }
-                        Button("From Apple Music library", systemImage: "music.note") {
-                            openMediaLibrary()
-                        }
-                    } label: {
-                        Label("Add music", systemImage: "plus.circle.fill")
+                    Button("Add music", systemImage: "plus.circle.fill") {
+                        showImportOptions = true
                     }
                 }
+            }
+            .confirmationDialog("Add music", isPresented: $showImportOptions) {
+                Button("Choose audio files") { presentImporter(folder: false) }
+                Button("Import a folder") { presentImporter(folder: true) }
+                Button("Choose from Music library") { openMediaLibrary() }
             }
             .fileImporter(
                 isPresented: $showFileImporter,
-                allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff],
+                allowedContentTypes: [.audio, .item],
                 allowsMultipleSelection: true
             ) { result in
-                switch result {
-                case .success(let urls):
-                    Task {
-                        let report = await library.importFiles(at: urls)
-                        importNotice = report.message ?? "No audio files were selected."
-                    }
-                case .failure(let error):
-                    importNotice = error.localizedDescription
-                }
+                handleImport(result)
             }
-            .sheet(isPresented: $showMediaPicker) {
+            .fileImporter(
+                isPresented: $showFolderImporter,
+                allowedContentTypes: [.folder]
+            ) { result in
+                handleImport(result.map { [$0] })
+            }
+            .sheet(isPresented: $showMediaPicker, onDismiss: {
+                if let pendingImportNotice {
+                    importNotice = pendingImportNotice
+                    self.pendingImportNotice = nil
+                }
+            }) {
                 MediaPicker(
                     onPick: { items in
-                        showMediaPicker = false
                         let report = library.add(mediaItems: items)
-                        if let message = report.message {
-                            importNotice = message
-                        }
+                        pendingImportNotice = report.message ?? "No songs were selected."
+                        showMediaPicker = false
                     },
                     onCancel: { showMediaPicker = false }
                 )
@@ -121,37 +123,41 @@ struct LibraryView: View {
 
     // MARK: - Import entry points
 
-    /// A presentation started while a menu is still dismissing can be dropped,
-    /// so the picker opens on the next runloop turn instead of immediately.
     private func openFileImporter() {
+        showFileImporter = true
+    }
+
+    private func presentImporter(folder: Bool) {
+        // Don't present a document picker before the action sheet is gone.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150))
-            showFileImporter = true
+            try? await Task.sleep(for: .milliseconds(400))
+            if folder { showFolderImporter = true } else { showFileImporter = true }
+        }
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            Task {
+                let report = await library.importFiles(at: urls)
+                importNotice = report.message ?? "No playable audio files found."
+            }
+        case .failure(let error):
+            importNotice = error.localizedDescription
         }
     }
 
     private func openMediaLibrary() {
-        switch MPMediaLibrary.authorizationStatus() {
-        case .authorized:
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(150))
+        Task {
+            let status = MPMediaLibrary.authorizationStatus() == .notDetermined
+                ? await MPMediaLibrary.requestAuthorization()
+                : MPMediaLibrary.authorizationStatus()
+            if status == .authorized {
+                try? await Task.sleep(for: .milliseconds(400))
                 showMediaPicker = true
+            } else {
+                importNotice = Self.mediaAccessMessage
             }
-        case .notDetermined:
-            MPMediaLibrary.requestAuthorization { status in
-                Task { @MainActor in
-                    if status == .authorized {
-                        try? await Task.sleep(for: .milliseconds(150))
-                        showMediaPicker = true
-                    } else {
-                        importNotice = Self.mediaAccessMessage
-                    }
-                }
-            }
-        case .denied, .restricted:
-            importNotice = Self.mediaAccessMessage
-        @unknown default:
-            showMediaPicker = true
         }
     }
 
@@ -244,6 +250,12 @@ struct LibraryView: View {
                     .fontWeight(.semibold)
             }
             .buttonStyle(.borderedProminent)
+            Button {
+                showFolderImporter = true
+            } label: {
+                Label("Import a folder", systemImage: "folder")
+            }
+            .buttonStyle(.bordered)
             Button {
                 openMediaLibrary()
             } label: {
