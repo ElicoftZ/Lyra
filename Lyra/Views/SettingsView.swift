@@ -55,10 +55,18 @@ struct SettingsView: View {
                     LabeledContent("Lyrics", value: "LRCLIB.net — free, open lyrics")
                     LabeledContent("Videos", value: "YouTube embeds")
                     LabeledContent("Haptics", value: "iOS 18 Music Haptics")
-                    LabeledContent("Version", value: "1.0")
+                    LabeledContent("Version", value: "\(appVersion) (\(buildNumber))")
                 }
             }
             .navigationTitle("Settings")
         }
+    }
+
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+
+    private var buildNumber: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
     }
 }

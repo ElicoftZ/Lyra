@@ -6,6 +6,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import MediaPlayer
 
 struct LibraryView: View {
     @Environment(LibraryStore.self) private var library
@@ -59,10 +60,10 @@ struct LibraryView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Import audio files", systemImage: "folder") {
-                            showFileImporter = true
+                            openFileImporter()
                         }
                         Button("From Apple Music library", systemImage: "music.note") {
-                            showMediaPicker = true
+                            openMediaLibrary()
                         }
                     } label: {
                         Label("Add music", systemImage: "plus.circle.fill")
@@ -71,7 +72,7 @@ struct LibraryView: View {
             }
             .fileImporter(
                 isPresented: $showFileImporter,
-                allowedContentTypes: [.audio],
+                allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff],
                 allowsMultipleSelection: true
             ) { result in
                 switch result {
@@ -117,6 +118,46 @@ struct LibraryView: View {
             }
         }
     }
+
+    // MARK: - Import entry points
+
+    /// A presentation started while a menu is still dismissing can be dropped,
+    /// so the picker opens on the next runloop turn instead of immediately.
+    private func openFileImporter() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            showFileImporter = true
+        }
+    }
+
+    private func openMediaLibrary() {
+        switch MPMediaLibrary.authorizationStatus() {
+        case .authorized:
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                showMediaPicker = true
+            }
+        case .notDetermined:
+            MPMediaLibrary.requestAuthorization { status in
+                Task { @MainActor in
+                    if status == .authorized {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        showMediaPicker = true
+                    } else {
+                        importNotice = Self.mediaAccessMessage
+                    }
+                }
+            }
+        case .denied, .restricted:
+            importNotice = Self.mediaAccessMessage
+        @unknown default:
+            showMediaPicker = true
+        }
+    }
+
+    private static let mediaAccessMessage =
+        "Lyra can't read your music library. Open Settings → Privacy & Security → "
+        + "Media & Apple Music and turn on Lyra, then try again."
 
     // MARK: - Rows
 
@@ -197,14 +238,14 @@ struct LibraryView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button {
-                showFileImporter = true
+                openFileImporter()
             } label: {
                 Label("Import audio files", systemImage: "folder.badge.plus")
                     .fontWeight(.semibold)
             }
             .buttonStyle(.borderedProminent)
             Button {
-                showMediaPicker = true
+                openMediaLibrary()
             } label: {
                 Label("From Apple Music library", systemImage: "music.note.list")
             }
